@@ -40,7 +40,7 @@ async function claimDue(): Promise<IngestJob[]> {
   );
 }
 
-async function sweep() {
+export async function sweep() {
   // Out of attempts and idle: give up. Idempotent, so concurrent sweeps are fine.
   await prisma.$executeRawUnsafe(
     `
