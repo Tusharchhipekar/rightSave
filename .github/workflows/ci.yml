@@ -1,0 +1,192 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BUN_VERSION: 1.3.9
+  # prisma7.config.ts reads DATABASE_URL at load time, even for `generate`.
+  DATABASE_URL: postgresql://postgres:postgres@localhost:5432/rightsave
+
+jobs:
+  typecheck:
+    name: Type-check (TS services + packages)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - name: Generate Prisma client
+        working-directory: packages/db-prisma
+        run: bunx --bun prisma generate --config prisma7.config.ts
+      - name: tsc --noEmit
+        run: |
+          status=0
+          for p in apps/api-backend apps/auth-service apps/notification-service \
+                   packages/kafka packages/redis packages/types packages/auth-guard packages/db-prisma; do
+            echo "::group::$p"
+            bunx tsc --noEmit -p "$p/tsconfig.json" || status=1
+            echo "::endgroup::"
+          done
+          exit $status
+
+  frontend:
+    name: Frontend (lint + build)
+    runs-on: ubuntu-latest
+    env:
+      NEXT_TELEMETRY_DISABLED: 1
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - name: Lint
+        run: bun run --cwd apps/frontend lint
+      - name: Build
+        run: bun run --cwd apps/frontend build
+
+  ml-worker:
+    name: ML worker (ruff + import check)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/ml-worker
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: apps/ml-worker/requirements.txt
+      - name: Ruff (syntax errors + pyflakes)
+        run: uvx ruff check --select E9,F src
+      - name: Install dependencies
+        run: uv venv && uv pip install -r requirements.txt
+      - name: Import every module of the app
+        working-directory: apps/ml-worker/src
+        env:
+          MISTRAL_API_KEY: ci-dummy
+        run: ../.venv/bin/python -c "import main"
+
+  integration:
+    name: Migrations, read-only role, auth smoke test
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: rightsave
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d rightsave"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+
+      - name: Apply migrations
+        working-directory: packages/db-prisma
+        run: |
+          bunx --bun prisma generate --config prisma7.config.ts
+          bunx --bun prisma migrate deploy --config prisma7.config.ts
+
+      - name: Schema matches migrations (no missing migration)
+        working-directory: packages/db-prisma
+        run: |
+          bunx --bun prisma migrate diff --config prisma7.config.ts \
+            --from-config-datasource --to-schema prisma/schema.prisma --exit-code \
+            || { echo "::error::schema.prisma has changes with no migration. Run prisma migrate dev."; exit 1; }
+
+      - name: Read-only role script
+        env:
+          DB_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          bash docker/create-readonly-user.sh
+          ro() { docker exec -e PGPASSWORD=ml_readonly "$DB_CONTAINER" \
+                   psql -h localhost -U ml_readonly -d rightsave -tAc "$1"; }
+          ro 'SELECT count(*) FROM "Content"'
+          for t in User Account RefreshToken; do
+            if ro "SELECT 1 FROM \"$t\" LIMIT 1" 2>/dev/null; then
+              echo "::error::ml_readonly can read $t"; exit 1
+            fi
+          done
+          if ro 'DELETE FROM "Content"' 2>/dev/null; then
+            echo "::error::ml_readonly can write"; exit 1
+          fi
+          echo "ml_readonly: reads library tables only"
+
+      - name: Start auth-service
+        env:
+          NODE_ENV: test
+          AUTH_SERVICE_PORT: "4001"
+          REDIS_URL: redis://localhost:6379
+          JWT_ACCESS_SECRET: ci-access-secret
+          JWT_REFRESH_SECRET: ci-refresh-secret
+          FRONTEND_URL: http://localhost:3000
+          AUTH_BASE_URL: http://localhost:4001
+          GOOGLE_CLIENT_ID: ci-dummy
+          GOOGLE_CLIENT_SECRET: ci-dummy
+          # No broker in CI: auth-event publishes are fire-and-forget and only log.
+          KAFKA_BROKERS: localhost:9092
+        run: |
+          nohup bun run apps/auth-service/src/index.ts > auth-service.log 2>&1 &
+          for i in $(seq 1 30); do
+            curl -sf http://localhost:4001/healthz && exit 0
+            sleep 1
+          done
+          cat auth-service.log; exit 1
+
+      - name: Auth smoke test
+        run: bun run --cwd apps/auth-service test:smoke
+
+      - name: auth-service log
+        if: failure()
+        run: cat auth-service.log || true
+
+  docker:
+    name: Docker build (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: api-backend, file: apps/api-backend/dockerfile }
+          - { name: auth-service, file: apps/auth-service/dockerfile }
+          - { name: notification-service, file: apps/notification-service/dockerfile }
+          - { name: ml-worker, file: apps/ml-worker/dockerfile }
+          - { name: frontend, file: apps/frontend/dockerfile }
+          - { name: db-migrator, file: packages/db-prisma/dockerfile, target: migrator }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.file }}
+          target: ${{ matrix.target }}
+          push: false
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}

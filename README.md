@@ -374,6 +374,20 @@ cd packages/redis && bun run smoke
 cd apps/ml-worker/src && python test/agent_smoke.py   # also db_smoke.py, memory_smoke.py, memory_cache.py
 ```
 
+### CI
+
+`.github/workflows/ci.yml` runs on every pull request and every push to `main`. It has five jobs, run in parallel:
+
+| Job              | What it checks                                                                                          |
+| ---------------- | ------------------------------------------------------------------------------------------------------- |
+| `typecheck`      | `bun install --frozen-lockfile`, `prisma generate`, then `tsc --noEmit` for every TS service and package  |
+| `frontend`       | `eslint` and `next build`                                                                               |
+| `ml-worker`      | `ruff` (syntax errors + pyflakes), installs `requirements.txt`, and imports `main`, so a missing dependency or broken import fails |
+| `integration`    | On real Postgres (pgvector) and Redis: applies every migration and fails if `schema.prisma` has changes with no migration. Runs `docker/create-readonly-user.sh` and checks `ml_readonly` can read `Content` but not `User`, `Account` or `RefreshToken`, and can't write. Then starts auth-service and runs its smoke test. |
+| `docker`         | Builds every image (five apps + `db-migrator`) without pushing, cached per image                        |
+
+Nothing in CI needs secrets: auth-service runs with dummy Google credentials, and with no Kafka broker, because its auth-event publishes are fire-and-forget. The api-backend and ml-worker test scripts aren't in CI, because they need Kafka, Instagram and Mistral.
+
 ## API
 
 **auth-service**: prefix `/api/v1/auth`

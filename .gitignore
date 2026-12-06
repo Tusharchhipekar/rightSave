@@ -7,7 +7,6 @@
 **/coverage
 **/.vercel
 .git
-.github
 
 # env
 **/.env
