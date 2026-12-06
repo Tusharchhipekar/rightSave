@@ -24,8 +24,8 @@ data:
     $$;
     GRANT CONNECT ON DATABASE rightsave TO ml_readonly;
     GRANT USAGE ON SCHEMA public TO ml_readonly;
-    GRANT SELECT ON ALL TABLES IN SCHEMA public TO ml_readonly;
-    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO ml_readonly;
+    -- No table grants here: tables don't exist until migrations run. The
+    -- ml-worker init container grants SELECT on the library tables only.
 ---
 apiVersion: apps/v1
 kind: Deployment

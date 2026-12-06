@@ -110,6 +110,11 @@ export const libraryApi = {
 
   getContent: (id: string) => apiClient<ContentDetail>(`/content/${id}`),
 
+  retryContent: (id: string) =>
+    apiClient<{ id: string; status: ContentStatus }>(`/content/${id}/retry`, {
+      method: "POST",
+    }),
+
   deleteContent: (id: string) =>
     apiClient<void>(`/content/${id}`, { method: "DELETE" }),
 

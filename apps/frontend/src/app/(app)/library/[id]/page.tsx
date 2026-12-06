@@ -2,7 +2,7 @@
 
 import { use } from "react";
 import Link from "next/link";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import ReelInsights from "@/features/library/ReelInsights";
 import ReelPlayer from "@/features/library/ReelPlayer";
 import ReelTopBar from "@/features/library/ReelTopBar";
@@ -76,6 +76,15 @@ export default function ReelDetailPage({ params }: PageProps) {
   });
 
   const backendData = contentQuery.data;
+
+  const queryClient = useQueryClient();
+  const retryMutation = useMutation({
+    mutationFn: () => libraryApi.retryContent(id),
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["content-detail", id] });
+      queryClient.invalidateQueries({ queryKey: ["content"] });
+    },
+  });
 
   let reel: ReelDetail | null = null;
   if (backendData) {
@@ -180,6 +189,30 @@ export default function ReelDetailPage({ params }: PageProps) {
             instagramUrl={reel.instagramUrl}
             contentId={reel.id}
           />
+          {backendData?.status === "failed" && (
+            <div className="flex flex-wrap items-center gap-3 p-4 rounded-2xl bg-error-container/30 border border-error/30 text-body-sm text-on-surface">
+              <Icon name="error" className="text-error text-[20px]" />
+              <span className="flex-1">
+                We couldn&apos;t process this item. If you shared it from an
+                Instagram DM a while ago, sharing it again may work better.
+              </span>
+              <button
+                type="button"
+                onClick={() => retryMutation.mutate()}
+                disabled={retryMutation.isPending}
+                className="px-4 py-2 rounded-xl bg-primary-container text-on-primary-container font-semibold hover:bg-primary hover:text-on-primary transition-all cursor-pointer disabled:opacity-60"
+              >
+                {retryMutation.isPending ? "Retrying…" : "Retry"}
+              </button>
+            </div>
+          )}
+          {(backendData?.status === "pending" ||
+            backendData?.status === "processing") && (
+            <div className="flex items-center gap-3 p-4 rounded-2xl bg-surface-container-low border border-outline-variant/30 text-body-sm text-on-surface-variant">
+              <Icon name="progress_activity" className="text-primary text-[20px] animate-spin" />
+              Processing. Insights will appear here when it&apos;s done.
+            </div>
+          )}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-space-lg items-start">
             <ReelPlayer image={reel.image} ocr={reel.ocr} />
             <ReelInsights

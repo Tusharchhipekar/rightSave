@@ -1,4 +1,4 @@
-import { prisma } from "@repo/db-prisma";
+import { prisma, type Prisma } from "@repo/db-prisma";
 import {
   subscribe,
   Topics,
@@ -19,7 +19,10 @@ async function handle(p: ContentProcessedPayload) {
   }
 
   if (p.status === "failed") {
-    const inFlight = { ...base, status: { in: ["pending", "processing"] } } as const;
+    const inFlight: Prisma.ContentWhereInput = {
+      ...base,
+      status: { in: ["pending", "processing"] },
+    };
 
     if (p.retryable) {
       // Back to pending: the sweeper republishes it once it has been idle

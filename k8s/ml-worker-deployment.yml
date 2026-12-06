@@ -33,7 +33,21 @@ spec:
             fi
             sleep 2
           done
-          PGPASSWORD="$POSTGRES_PASSWORD" psql -h postgres -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 <<'SQL'
+          export PGPASSWORD="$POSTGRES_PASSWORD"
+          # Migrations run in other pods' init containers; wait for the tables.
+          i=0
+          until [ "$(psql -h postgres -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SELECT to_regclass('public.\"ContentCollection\"') IS NOT NULL")" = "t" ]; do
+            i=$((i+1))
+            if [ "$i" -ge 90 ]; then
+              echo 'ensure-ml-readonly: library tables not created yet' >&2
+              exit 1
+            fi
+            sleep 2
+          done
+          # Least privilege: the agent only reads the library tables. The
+          # revokes also undo the old SELECT-on-everything grant (User,
+          # Account, RefreshToken...) on clusters that already have it.
+          psql -h postgres -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 <<'SQL'
           DO $do$
           BEGIN
             IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'ml_readonly') THEN
@@ -43,8 +57,9 @@ spec:
           $do$;
           GRANT CONNECT ON DATABASE rightsave TO ml_readonly;
           GRANT USAGE ON SCHEMA public TO ml_readonly;
-          GRANT SELECT ON ALL TABLES IN SCHEMA public TO ml_readonly;
-          ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO ml_readonly;
+          ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM ml_readonly;
+          REVOKE ALL ON ALL TABLES IN SCHEMA public FROM ml_readonly;
+          GRANT SELECT ON "Content", "Collection", "ContentCollection" TO ml_readonly;
           SQL
       - image: busybox:1.36
         name: wait-for-redpanda

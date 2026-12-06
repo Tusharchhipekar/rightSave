@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from urllib.parse import urlparse
 
 import structlog
 from pydantic import ValidationError
@@ -7,7 +8,7 @@ from config import settings
 from messaging.consumer import NonRetryableError
 from messaging.producer import publish_failed, publish_processing, publish_ready
 from schemas.schemas import ContentIngest
-from services.downloader import download_video
+from services.downloader import download_video, inspect_post
 from services.embedder import embed_text
 from services.oembed import fetch_oembed
 from services.summarizer import summarize
@@ -16,7 +17,13 @@ from transcribes.router import transcribe
 
 log = structlog.get_logger()
 
-SUPPORTED_TYPES = {"reel"}  # post / screenshot / tweet / notion_page come later
+SUPPORTED_TYPES = {"reel", "post"}  # screenshot / tweet / notion_page come later
+
+
+def _is_permalink(url: str) -> bool:
+    """instagram.com post/reel URLs don't expire; DM attachment CDN links do."""
+    host = (urlparse(url).hostname or "").lower()
+    return host == "instagram.com" or host.endswith(".instagram.com")
 
 
 async def handle_ingest(payload: dict) -> None:
@@ -31,24 +38,37 @@ async def handle_ingest(payload: dict) -> None:
     if job.type not in SUPPORTED_TYPES:
         raise NonRetryableError(f"unsupported type: {job.type}")
 
+    source_url = str(job.sourceUrl)
+
     age = (datetime.now(timezone.utc) - job.receivedAt).total_seconds()
-    if age > settings.MAX_JOB_AGE_SECONDS:
-        # CDN link is likely expired; the API-side sweeper can re-queue it
-        await publish_failed(cid, uid, error=f"job too old ({int(age)}s)", retryable=True)
+    if age > settings.MAX_JOB_AGE_SECONDS and not _is_permalink(source_url):
+        # receivedAt is when the CDN link was issued. Republishing the same link
+        # can't make it valid again, so this is final; re-sharing gets a new link.
+        await publish_failed(
+            cid, uid, error=f"source link likely expired ({int(age)}s old)", retryable=False
+        )
         bound.warning("pipeline.skipped_stale", age_s=int(age))
         return
 
     await publish_processing(cid, uid)
     bound.info("pipeline.started")
 
-    source_url = str(job.sourceUrl)
+    media_type = "video"
+    meta: dict = {}
+    transcript: str | None = None
+    if job.type == "post":
+        post = await inspect_post(source_url)
+        media_type, meta = post.media_type, post.meta
 
-    dl = await download_video(source_url)  # bytes in memory only
+    if media_type == "video":
+        dl = await download_video(source_url)  # bytes in memory only
+        meta = dl.meta
+        transcript = await transcribe(dl.video)
+        del dl  # never keep media bytes
+
     oembed = await fetch_oembed(source_url)  # {} until Meta approves
-    meta = {**dl.meta, **{k: v for k, v in oembed.items() if v}}
+    meta = {**meta, **{k: v for k, v in oembed.items() if v}}
     thumbnail_url = await store_thumbnail(cid, meta.get("thumbnail_url"))
-    transcript = await transcribe(dl.video)
-    del dl  # never keep media bytes
 
     # returns None on any failure, so a summary problem never fails the job
     summary = await summarize(
@@ -65,13 +85,16 @@ async def handle_ingest(payload: dict) -> None:
         )
         if part
     )
+    if not embed_input:
+        # e.g. an image post with no caption: no text to search on (no OCR yet)
+        raise NonRetryableError(f"nothing to index for {media_type} {job.type}")
     embedding = await embed_text(embed_input)
 
     await publish_ready(
         cid,
         uid,
         embedding=embedding,
-        media_type="video",
+        media_type=media_type,
         creator_username=meta.get("creator_username"),
         caption=meta.get("caption"),
         hashtags=meta.get("hashtags", []),

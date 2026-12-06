@@ -12,12 +12,25 @@ from messaging.consumer import NonRetryableError
 log = structlog.get_logger()
 
 HASHTAG_RE = re.compile(r"#(\w+)", re.UNICODE)
-PERMANENT_MARKERS = ("private", "login required", "not available", "unavailable", "removed")
+PERMANENT_MARKERS = (
+    "private",
+    "login required",
+    "not available",
+    "unavailable",
+    "removed",
+    "unsupported url",  # e.g. a bare image link: retrying never helps
+)
 
 
 @dataclass
 class Downloaded:
     video: bytes
+    meta: dict
+
+
+@dataclass
+class PostInfo:
+    media_type: str  # "video" | "image" | "carousel"
     meta: dict
 
 
@@ -43,14 +56,64 @@ def _media_url(info: dict) -> tuple[str, dict]:
     raise NonRetryableError("no downloadable media url")
 
 
-async def download_video(url: str) -> Downloaded:
+def _extract_post(url: str) -> dict:
+    # process=False returns the raw extractor result: image posts don't fail
+    # with "There is no video in this post" and carousels aren't expanded into
+    # per-item format selection.
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "ignore_no_formats_error": True,
+        "socket_timeout": settings.DOWNLOAD_TIMEOUT_SECONDS,
+    }
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        return ydl.extract_info(url, download=False, process=False)
+
+
+async def _run_extractor(fn, url: str) -> dict:
     try:
-        info = await asyncio.to_thread(_extract, url)
+        return await asyncio.to_thread(fn, url)
     except yt_dlp.utils.DownloadError as err:
         msg = str(err).lower()
         if any(m in msg for m in PERMANENT_MARKERS):
             raise NonRetryableError(f"unavailable: {str(err)[:200]}") from err
         raise
+
+
+def _meta(info: dict) -> dict:
+    caption = (info.get("description") or "").strip() or None
+    thumbnail = info.get("thumbnail")
+    if not thumbnail:
+        thumbs = [t.get("url") for t in info.get("thumbnails") or [] if t.get("url")]
+        if not thumbs:  # carousel: use the first item's
+            first = next(iter(info.get("entries") or []), None) or {}
+            thumbs = [first.get("thumbnail")] if first.get("thumbnail") else [
+                t.get("url") for t in first.get("thumbnails") or [] if t.get("url")
+            ]
+        thumbnail = thumbs[-1] if thumbs else None
+    return {
+        "creator_username": info.get("channel") or info.get("uploader") or info.get("uploader_id"),
+        "caption": caption,
+        "hashtags": sorted({t.lower() for t in HASHTAG_RE.findall(caption or "")}),
+        "thumbnail_url": thumbnail,
+    }
+
+
+async def inspect_post(url: str) -> PostInfo:
+    """Classify a post as video / image / carousel and read its metadata."""
+    info = await _run_extractor(_extract_post, url)
+    if info.get("_type") == "playlist" or info.get("entries"):
+        media_type = "carousel"
+    elif info.get("formats") or info.get("url"):
+        media_type = "video"
+    else:
+        media_type = "image"
+    return PostInfo(media_type=media_type, meta=_meta(info))
+
+
+async def download_video(url: str) -> Downloaded:
+    info = await _run_extractor(_extract, url)
 
     duration = info.get("duration")
     if duration and duration > settings.MAX_AUDIO_SECONDS:
