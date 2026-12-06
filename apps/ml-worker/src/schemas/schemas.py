@@ -13,6 +13,8 @@ class ContentIngest(BaseModel):
     sourceUrl: HttpUrl
     type: ContentType
     receivedAt: datetime
+    # Caption Meta sent with a DM share (payload.title); see packages/kafka.
+    caption: str | None = None
 
 
 class Processing(BaseModel):

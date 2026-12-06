@@ -9,6 +9,9 @@ export const ContentIngestSchema = z.object({
   sourceUrl: z.string().url(),
   type: common.contentType,
   receivedAt: z.string().datetime(),
+  // Caption Meta sent with a DM share (payload.title). The worker uses it when
+  // the source is a CDN link it can't read metadata from.
+  caption: z.string().nullable().optional(),
 });
 export type ContentIngestPayload = z.infer<typeof ContentIngestSchema>;
 

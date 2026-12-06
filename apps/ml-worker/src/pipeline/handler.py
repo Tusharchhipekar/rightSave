@@ -8,7 +8,7 @@ from config import settings
 from messaging.consumer import NonRetryableError
 from messaging.producer import publish_failed, publish_processing, publish_ready
 from schemas.schemas import ContentIngest
-from services.downloader import download_video, inspect_post
+from services.downloader import download_video, hashtags_of, inspect_post, probe_media
 from services.embedder import embed_text
 from services.oembed import fetch_oembed
 from services.summarizer import summarize
@@ -53,18 +53,33 @@ async def handle_ingest(payload: dict) -> None:
     await publish_processing(cid, uid)
     bound.info("pipeline.started")
 
+    permalink = _is_permalink(source_url)
     media_type = "video"
     meta: dict = {}
     transcript: str | None = None
-    if job.type == "post":
-        post = await inspect_post(source_url)
-        media_type, meta = post.media_type, post.meta
+    if permalink:
+        if job.type == "post":
+            post = await inspect_post(source_url)
+            media_type, meta = post.media_type, post.meta
+    else:
+        # DM shares arrive as lookaside.fbsbx.com CDN links that serve the
+        # media itself: there's no page to read metadata from, so ask the
+        # link what it is. Video or unknown goes to yt-dlp as before.
+        if await probe_media(source_url) == "image":
+            media_type = "image"
+            meta = {"thumbnail_url": source_url}
 
     if media_type == "video":
         dl = await download_video(source_url)  # bytes in memory only
-        meta = dl.meta
+        # For a bare CDN link yt-dlp's "title" is the file name, not a caption.
+        meta = dl.meta if permalink else {"thumbnail_url": dl.meta.get("thumbnail_url")}
         transcript = await transcribe(dl.video)
         del dl  # never keep media bytes
+
+    # The caption Meta sent with the DM share (payload.title).
+    if not meta.get("caption") and job.caption:
+        meta["caption"] = job.caption
+        meta["hashtags"] = hashtags_of(job.caption)
 
     oembed = await fetch_oembed(source_url)  # {} until Meta approves
     meta = {**meta, **{k: v for k, v in oembed.items() if v}}

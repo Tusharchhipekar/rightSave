@@ -8,6 +8,11 @@ import { sendIgMessage } from "../services/ig-messenger";
 
 const LINK_CODE_RE = /^RS-[A-Z0-9]{6}$/;
 
+// Attachment types we save, in order of preference. `share` is the legacy
+// post-share type Meta replaced with `ig_post` (deprecated after Feb 2026).
+const SHARE_TYPES = ["ig_reel", "reel", "ig_post", "share", "video"];
+const REEL_TYPES = ["ig_reel", "reel", "video"];
+
 // "Send more reels, then reply with a folder name (within 60s of the last one)".
 const FOLDER_WINDOW_MS = 60_000;
 const BATCH_LOOKBACK_MS = 30 * 60_000;
@@ -129,9 +134,12 @@ async function handleEvent(event: any) {
     const userId = await resolveUserId(senderId);
     if (!userId) return;
 
-    const attachment = (message.attachments ?? []).find((a: any) =>
-      ["ig_reel", "share", "video", "ig_post"].includes(a.type)
-    );
+    // During Meta's share -> ig_post transition one post share carried both
+    // attachments with the same payload; take the newer type when present.
+    const attachments: any[] = message.attachments ?? [];
+    const attachment = SHARE_TYPES.map((t) =>
+      attachments.find((a) => a?.type === t),
+    ).find(Boolean);
 
     if (attachment) {
       await handleShare(userId, senderId, attachment);
@@ -147,13 +155,17 @@ async function handleEvent(event: any) {
   }
 }
 async function handleShare(userId: string, senderId: string, attachment: any) {
+  // For shared posts and reels, payload.url is a lookaside.fbsbx.com CDN link,
+  // not an instagram.com permalink, so the worker can't read metadata from it.
+  // payload.title is the caption (Meta: "media ID, URL, and title (caption)").
   const sourceUrl: string | undefined = attachment?.payload?.url;
   if (!sourceUrl) return;
+  const title = attachment?.payload?.title;
+  const caption =
+    typeof title === "string" && title.trim() ? title.trim() : null;
 
   const isReel =
-    attachment.type === "ig_reel" ||
-    attachment.type === "video" ||
-    sourceUrl.includes("/reel/");
+    REEL_TYPES.includes(attachment.type) || sourceUrl.includes("/reel/");
   const type = isReel ? "reel" : "post";
 
   const select = {
@@ -161,6 +173,7 @@ async function handleShare(userId: string, senderId: string, attachment: any) {
     userId: true,
     sourceUrl: true,
     type: true,
+    caption: true,
     createdAt: true,
   } as const;
 
@@ -174,6 +187,7 @@ async function handleShare(userId: string, senderId: string, attachment: any) {
         ingestSource: "instagram_dm",
         status: "pending",
         ingestAttempts: 1,
+        caption,
       },
       select,
     });
@@ -193,6 +207,7 @@ async function handleShare(userId: string, senderId: string, attachment: any) {
         status: "pending",
         ingestAttempts: 1,
         createdAt: new Date(),
+        ...(caption ? { caption } : {}),
       },
       select,
     });

@@ -14,8 +14,8 @@
     "test:e2e:bad": "BAD=1 bun run ./src/test/e2e-ingest.ts",
     "test:search": "bun run ./src/test/search.ts",
     "test:chat": "bun run src/test/chat-flow.ts",
-    "test:retry": "bun run ./src/test/retry-flow.ts"
-
+    "test:retry": "bun run ./src/test/retry-flow.ts",
+    "test:dm-share": "bun run ./src/test/dm-share-flow.ts"
   },
   "devDependencies": {
     "@types/bun": "latest",

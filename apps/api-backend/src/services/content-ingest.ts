@@ -12,6 +12,7 @@ export interface IngestJob {
   userId: string;
   sourceUrl: string;
   type: string;
+  caption?: string | null;
   createdAt: Date;
 }
 
@@ -27,5 +28,6 @@ export const publishIngest = (c: IngestJob) =>
       sourceUrl: c.sourceUrl,
       type: c.type,
       receivedAt: c.createdAt.toISOString(),
+      caption: c.caption ?? null,
     },
   });

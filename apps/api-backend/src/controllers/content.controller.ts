@@ -127,7 +127,7 @@ export const retryContent = async (req: Request, res: Response) => {
 
     const job = await prisma.content.findUniqueOrThrow({
       where: { id },
-      select: { id: true, userId: true, sourceUrl: true, type: true, createdAt: true },
+      select: { id: true, userId: true, sourceUrl: true, type: true, caption: true, createdAt: true },
     });
     // If Kafka is down the row stays pending and the sweeper publishes it later.
     await publishIngest(job).catch((err) =>

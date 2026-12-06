@@ -32,7 +32,7 @@ async function claimDue(): Promise<IngestJob[]> {
     SET "updatedAt" = ${NOW_UTC}, "ingestAttempts" = c."ingestAttempts" + 1
     FROM due
     WHERE c.id = due.id
-    RETURNING c.id, c."userId", c."sourceUrl", c.type::text AS type, c."createdAt"
+    RETURNING c.id, c."userId", c."sourceUrl", c.type::text AS type, c.caption, c."createdAt"
     `,
     MAX_INGEST_ATTEMPTS,
     IDLE_SECONDS,

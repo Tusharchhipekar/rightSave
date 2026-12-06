@@ -100,6 +100,33 @@ def _meta(info: dict) -> dict:
     }
 
 
+def hashtags_of(caption: str | None) -> list[str]:
+    return sorted({t.lower() for t in HASHTAG_RE.findall(caption or "")})
+
+
+async def probe_media(url: str) -> str | None:
+    """
+    What a direct link (e.g. a DM attachment's lookaside.fbsbx.com URL) serves:
+    "image", "video", or None if unknown. Reads only the response headers.
+    """
+    timeout = httpx.Timeout(settings.DOWNLOAD_TIMEOUT_SECONDS)
+    try:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+            async with client.stream("GET", url) as resp:
+                if resp.status_code in (403, 404, 410):
+                    raise NonRetryableError(f"source link unavailable (HTTP {resp.status_code})")
+                resp.raise_for_status()
+                ctype = resp.headers.get("content-type", "").split(";")[0].strip().lower()
+    except httpx.HTTPError as err:
+        log.warning("probe.failed", error=type(err).__name__)
+        return None
+    if ctype.startswith("image/"):
+        return "image"
+    if ctype.startswith("video/"):
+        return "video"
+    return None
+
+
 async def inspect_post(url: str) -> PostInfo:
     """Classify a post as video / image / carousel and read its metadata."""
     info = await _run_extractor(_extract_post, url)
