@@ -26,3 +26,4 @@ infra
 **/.terraform/
 *.tfstate
 *.tfstate.*
+CLAUDE.md
