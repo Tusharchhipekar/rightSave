@@ -1,12 +1,47 @@
 import type { Request, Response } from "express";
 import { prisma } from "@repo/db-prisma";
-import { keys, ttl, cacheGet, cacheSet, cacheDel, setNX, getRedis } from "@repo/redis";
-import { publishIngest } from "../services/content-ingest"
+import { keys, ttl, cacheGet, cacheSet, cacheDel, setNX } from "@repo/redis";
+import { publishIngest } from "../services/content-ingest";
 import { config } from "../config/config";
 import { sendIgMessage } from "../services/ig-messenger";
 
 
 const LINK_CODE_RE = /^RS-[A-Z0-9]{6}$/;
+
+// "Send more reels, then reply with a folder name (within 60s of the last one)".
+const FOLDER_WINDOW_MS = 60_000;
+const BATCH_LOOKBACK_MS = 30 * 60_000;
+
+/**
+ * The user's current DM batch, newest first: uncollected Instagram shares
+ * where the newest is within FOLDER_WINDOW_MS of now and each older one is
+ * within FOLDER_WINDOW_MS of the next. Derived from Postgres so the folder
+ * flow does not depend on Redis.
+ */
+async function pendingBatch(userId: string): Promise<string[]> {
+  const now = Date.now();
+  const rows = await prisma.content.findMany({
+    where: {
+      userId,
+      ingestSource: "instagram_dm",
+      deletedAt: null,
+      collections: { none: {} },
+      createdAt: { gte: new Date(now - BATCH_LOOKBACK_MS) },
+    },
+    orderBy: { createdAt: "desc" },
+    select: { id: true, createdAt: true },
+    take: 100,
+  });
+
+  const batch: string[] = [];
+  let prev = now;
+  for (const r of rows) {
+    if (prev - r.createdAt.getTime() > FOLDER_WINDOW_MS) break;
+    batch.push(r.id);
+    prev = r.createdAt.getTime();
+  }
+  return batch;
+}
 
 export const verifyWebhook = (req: Request, res: Response) => {
   const mode = req.query["hub.mode"];
@@ -138,6 +173,7 @@ async function handleShare(userId: string, senderId: string, attachment: any) {
         sourceUrl,
         ingestSource: "instagram_dm",
         status: "pending",
+        ingestAttempts: 1,
       },
       select,
     });
@@ -152,27 +188,22 @@ async function handleShare(userId: string, senderId: string, attachment: any) {
 
     content = await prisma.content.update({
       where: { id: existing.id },
-      data: { deletedAt: null, status: "pending", createdAt: new Date() },
+      data: {
+        deletedAt: null,
+        status: "pending",
+        ingestAttempts: 1,
+        createdAt: new Date(),
+      },
       select,
     });
   }
 
-  const redis = await getRedis();
-  if (redis) {
-    const k = keys.igPendingShares(senderId);
-    const [, , count] = (await redis
-      .multi()
-      .sAdd(k, content.id)
-      .expire(k, ttl.igPendingShares)
-      .sCard(k)
-      .exec()) as unknown as number[];
-
-    if (count === 1) {
-      await sendIgMessage(
-        senderId,
-        "Saved ✅ Send more reels if you like, then reply with a folder name (within 60s of the last one).",
-      );
-    }
+  const batch = await pendingBatch(userId);
+  if (batch.length === 1 && batch[0] === content.id) {
+    await sendIgMessage(
+      senderId,
+      "Saved ✅ Send more reels if you like, then reply with a folder name (within 60s of the last one).",
+    );
   }
 
   await publishIngest(content).catch((err) =>
@@ -184,11 +215,7 @@ async function handleShare(userId: string, senderId: string, attachment: any) {
 }
 
 async function handleFolderText(userId: string, senderId: string, text: string) {
-  const redis = await getRedis();
-  if (!redis) return;
-
-  const k = keys.igPendingShares(senderId);
-  const contentIds = await redis.sMembers(k);
+  const contentIds = await pendingBatch(userId);
   if (contentIds.length === 0) return;
 
   const name = text.slice(0, 60);
@@ -200,6 +227,8 @@ async function handleFolderText(userId: string, senderId: string, text: string) 
     select: { id: true },
   });
 
+  // Once collected, these drop out of pendingBatch, so a later message
+  // doesn't file them again.
   await prisma.contentCollection.createMany({
     data: contentIds.map((contentId) => ({
       contentId,
@@ -208,16 +237,18 @@ async function handleFolderText(userId: string, senderId: string, text: string) 
     skipDuplicates: true,
   });
 
-  await redis.sRem(k, contentIds);
-
   await sendIgMessage(senderId, `Added ${contentIds.length} to "${name}" ✅`);
 }
 
 async function handleLinkCode(senderId: string, code: string) {
-  const redis = await getRedis();
-  if (!redis) return;
-
-  const userId = await redis.getDel(keys.igLinkCode(code));
+  // Deleting returns the row, so concurrent redemptions can't both succeed.
+  const row = await prisma.instagramLinkCode
+    .delete({ where: { code }, select: { userId: true, expiresAt: true } })
+    .catch((err: any) => {
+      if (err?.code === "P2025") return null;
+      throw err;
+    });
+  const userId = row && row.expiresAt > new Date() ? row.userId : null;
   if (!userId) {
     await sendIgMessage(
       senderId,

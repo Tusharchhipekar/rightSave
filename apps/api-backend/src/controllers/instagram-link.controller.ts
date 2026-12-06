@@ -1,7 +1,8 @@
 import crypto from "crypto";
 import type { Request, Response } from "express";
-import { getRedis, keys, ttl } from "@repo/redis";
 import { prisma } from "@repo/db-prisma";
+
+const LINK_CODE_TTL_S = 10 * 60;
 
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -19,23 +20,26 @@ export const createLinkCode = async (req: Request, res: Response) => {
       return res.status(401).json({ message: "Unauthorized", code: "NO_USER" });
     }
 
-    const redis = await getRedis();
-    if (!redis) {
-      return res
-        .status(503)
-        .json({ message: "Service unavailable", code: "REDIS_DOWN" });
-    }
+    // Opportunistic cleanup; redemption checks expiresAt anyway.
+    await prisma.instagramLinkCode.deleteMany({
+      where: { expiresAt: { lt: new Date() } },
+    });
 
     for (let i = 0; i < 5; i++) {
       const code = generateCode();
-      const ok = await redis.set(keys.igLinkCode(code), userId, {
-        NX: true,
-        EX: ttl.igLinkCode,
-      });
-      if (ok === "OK") {
+      try {
+        await prisma.instagramLinkCode.create({
+          data: {
+            code,
+            userId,
+            expiresAt: new Date(Date.now() + LINK_CODE_TTL_S * 1000),
+          },
+        });
         return res
           .status(201)
-          .json({ code, expiresInSeconds: ttl.igLinkCode });
+          .json({ code, expiresInSeconds: LINK_CODE_TTL_S });
+      } catch (err: any) {
+        if (err?.code !== "P2002") throw err; // collision: try another code
       }
     }
 
