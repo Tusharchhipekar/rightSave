@@ -181,8 +181,8 @@ jobs:
           - { name: db-migrator, file: packages/db-prisma/dockerfile, target: migrator }
     steps:
       - uses: actions/checkout@v5
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
         with:
           context: .
           file: ${{ matrix.file }}

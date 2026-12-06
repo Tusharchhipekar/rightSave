@@ -34,6 +34,8 @@
       },
       "devDependencies": {
         "@types/bun": "latest",
+        "@types/jsonwebtoken": "^9.0.10",
+        "jsonwebtoken": "^9.0.3",
       },
       "peerDependencies": {
         "typescript": "^5",
