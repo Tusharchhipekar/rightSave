@@ -109,11 +109,21 @@ const run = async () => {
   });
   check("me with invalid token returns 401", meBad.status === 401);
 
-  // refresh
+  // refresh rotates the cookie
   const refresh = await post("/refresh", undefined, refreshCookie);
   const refreshBody: any = await refresh.json();
+  const rotatedCookie = getRefreshCookie(refresh);
   check("refresh returns 200", refresh.status === 200, refreshBody);
   check("refresh returns new accessToken", !!refreshBody.accessToken);
+  check(
+    "refresh rotates the refreshToken cookie",
+    !!rotatedCookie && rotatedCookie !== refreshCookie,
+  );
+
+  // the rotated cookie works once
+  const refresh2 = await post("/refresh", undefined, rotatedCookie);
+  const latestCookie = getRefreshCookie(refresh2);
+  check("rotated cookie refreshes", refresh2.status === 200 && !!latestCookie);
 
   // refresh without cookie
   const refreshNone = await post("/refresh");
@@ -127,13 +137,44 @@ const run = async () => {
   );
   check("refresh with access token returns 401", refreshWrong.status === 401);
 
-  // logout
-  const logout = await post("/logout", undefined, refreshCookie);
+  // logout revokes the session server-side, not just the cookie
+  const logout = await post("/logout", undefined, latestCookie);
   const cleared = logout.headers
     .getSetCookie()
     .some((c) => c.startsWith("refreshToken=;"));
   check("logout returns 200", logout.status === 200);
   check("logout clears refreshToken cookie", cleared);
+  const afterLogout = await post("/refresh", undefined, latestCookie);
+  check("refresh after logout returns 401", afterLogout.status === 401);
+
+  // reuse detection: replaying a rotated token (after the grace window)
+  // revokes the whole session, including the newest token
+  const signin2 = await post("/signin", {
+    identifier: user.email,
+    password: user.password,
+  });
+  const first = getRefreshCookie(signin2);
+
+  // two tabs refreshing with the same cookie at once: both succeed, one rotates
+  const racers = await Promise.all([
+    post("/refresh", undefined, first),
+    post("/refresh", undefined, first),
+  ]);
+  const rotated = racers.map(getRefreshCookie).filter(Boolean);
+  check(
+    "concurrent refreshes both return 200",
+    racers.every((r) => r.status === 200),
+    racers.map((r) => r.status),
+  );
+  check("exactly one concurrent refresh rotates the cookie", rotated.length === 1);
+  const second = rotated[0];
+
+  console.log("      waiting 21s for the reuse grace window…");
+  await new Promise((r) => setTimeout(r, 21_000));
+  const replay = await post("/refresh", undefined, first);
+  check("replaying a rotated token returns 401", replay.status === 401);
+  const victim = await post("/refresh", undefined, second);
+  check("replay revokes the newest token too", victim.status === 401);
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

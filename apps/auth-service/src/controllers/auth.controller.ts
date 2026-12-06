@@ -1,10 +1,15 @@
 import type { Request, Response } from "express";
-import jwt from "jsonwebtoken";
 import prisma from "@repo/db-prisma";
 import { auth } from "@repo/types";
 import { publish, Topics, type AuthEventPayload } from "@repo/kafka";
-import { generateAccessToken, generateRefreshToken } from "../utils/token";
-import { REFRESH_COOKIE_OPTIONS } from "../utils/cookie-options";
+import { generateAccessToken } from "../utils/token";
+import { REFRESH_COOKIE_OPTIONS, setRefreshCookie } from "../utils/cookie-options";
+import {
+  issueRefreshToken,
+  revokeAllRefreshTokens,
+  revokeRefreshToken,
+  rotateRefreshToken,
+} from "../services/refresh-tokens";
 import { config } from "../config/config";
 import type { GoogleProfile } from "../types/google.type";
 
@@ -48,9 +53,7 @@ export const signupController = async (req: Request, res: Response) => {
     });
 
     const accessToken = generateAccessToken(newUser.id);
-    const refreshToken = generateRefreshToken(newUser.id);
-
-    res.cookie("refreshToken", refreshToken, REFRESH_COOKIE_OPTIONS);
+    setRefreshCookie(res, await issueRefreshToken(newUser.id));
 
     const response: auth.AuthResponse = {
       accessToken,
@@ -107,9 +110,7 @@ export const signinController = async (req: Request, res: Response) => {
     }
 
     const accessToken = generateAccessToken(user.id);
-    const refreshToken = generateRefreshToken(user.id);
-
-    res.cookie("refreshToken", refreshToken, REFRESH_COOKIE_OPTIONS);
+    setRefreshCookie(res, await issueRefreshToken(user.id));
 
     // Fire-and-forget: a Kafka failure must never block a successful signin.
     void publish<AuthEventPayload>({
@@ -145,9 +146,13 @@ export const signinController = async (req: Request, res: Response) => {
   }
 };
 
-export const logoutController = async (_req: Request, res: Response) => {
+export const logoutController = async (req: Request, res: Response) => {
   try {
+    // Cleared first, so the browser drops the cookie even if revocation fails below.
     res.clearCookie("refreshToken", REFRESH_COOKIE_OPTIONS);
+
+    const token = req.cookies?.refreshToken;
+    if (token) await revokeRefreshToken(token);
 
     res.status(200).json({ message: "logged out successfully" });
   } catch (error) {
@@ -167,36 +172,26 @@ export const refreshController = async (req: Request, res: Response) => {
       return;
     }
 
-    let payload: auth.JwtPayload;
-    try {
-      const decoded = jwt.verify(token, config.JWT_REFRESH_SECRET, {
-        algorithms: ["HS256"],
+    // Rows cascade-delete with their user, so a deleted user fails here too.
+    const result = await rotateRefreshToken(token);
+
+    if (!result.ok) {
+      // Drop the dead cookie so the browser stops sending it.
+      res.clearCookie("refreshToken", REFRESH_COOKIE_OPTIONS);
+      res.status(401).json({
+        message:
+          result.reason === "expired"
+            ? "Refresh token expired"
+            : "Invalid or revoked refresh token",
       });
-      const parsed = auth.JwtPayloadSchema.safeParse(decoded);
-
-      if (!parsed.success || parsed.data.type !== "refresh") {
-        res.status(401).json({ message: "Invalid refresh token" });
-        return;
-      }
-      payload = parsed.data;
-    } catch {
-      res.status(401).json({ message: "Invalid or expired refresh token" });
       return;
     }
 
-    const user = await prisma.user.findUnique({
-      where: { id: payload.sub },
-      select: { id: true },
-    });
+    // refresh is null inside the concurrent-refresh grace window: the browser
+    // already holds the newer cookie, so only an access token is returned.
+    if (result.refresh) setRefreshCookie(res, result.refresh);
 
-    if (!user) {
-      res.status(401).json({ message: "User no longer exists" });
-      return;
-    }
-
-    const accessToken = generateAccessToken(user.id);
-
-    res.status(200).json({ accessToken });
+    res.status(200).json({ accessToken: generateAccessToken(result.userId) });
   } catch (error) {
     console.error("Refresh error:", error);
     res
@@ -312,6 +307,11 @@ export const changePasswordController = async (req: Request, res: Response) => {
       },
     });
 
+    // Sign out every other session (a stolen refresh token included), then
+    // start a fresh one for the caller so they stay signed in here.
+    await revokeAllRefreshTokens(user.id);
+    setRefreshCookie(res, await issueRefreshToken(user.id));
+
     // Fire-and-forget: a Kafka failure must never block the password change.
     void publish<AuthEventPayload>({
       topic: Topics.AUTH_EVENTS,
@@ -411,8 +411,7 @@ export const googleCallbackController = async (req: Request, res: Response) => {
       }
     }
 
-    const refreshToken = generateRefreshToken(user.id);
-    res.cookie("refreshToken", refreshToken, REFRESH_COOKIE_OPTIONS);
+    setRefreshCookie(res, await issueRefreshToken(user.id));
 
     void publish<AuthEventPayload>({
       topic: Topics.AUTH_EVENTS,

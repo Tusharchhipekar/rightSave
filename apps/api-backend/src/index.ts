@@ -18,7 +18,7 @@ import { startIngestSweeper } from "./services/ingest-sweeper";
 import { startContentProcessedConsumer } from "./services/content-processed-consumer";
 
 const app = express();
-// TODO(k8s): app.set("trust proxy", <real hop count>) once deployed behind an ingress.
+app.set("trust proxy", config.TRUST_PROXY);
 app.use(morgan("dev"));
 app.use("/webhooks/instagram", IGWebhookRouter);
 app.use(

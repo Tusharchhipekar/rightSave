@@ -22,6 +22,7 @@ model User {
   updatedAt DateTime @updatedAt
 
   accounts          Account[]
+  refreshTokens     RefreshToken[]
   instagramAccounts InstagramAccount[]
   contents          Content[]
   collections       Collection[]
@@ -43,6 +44,24 @@ model Account {
 
   @@unique([provider, providerAccountId])
   @@index([userId])
+}
+
+// One row per issued refresh token. `id` is the JWT's jti. Every token minted by
+// rotation from one login shares a familyId, so reuse of a rotated token can
+// revoke the whole chain. Expired rows are pruned at the next login.
+model RefreshToken {
+  id           String    @id
+  userId       String
+  familyId     String
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  replacedById String?
+  createdAt    DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([familyId])
 }
 
 model InstagramAccount {

@@ -8,9 +8,4 @@ export const generateAccessToken = (userId: string) => {
   });
 };
 
-export const generateRefreshToken = (userId: string) => {
-  return jwt.sign({ sub: userId, type: "refresh" }, config.JWT_REFRESH_SECRET, {
-    algorithm: "HS256",
-    expiresIn: "7d",
-  });
-};
+// Refresh tokens are issued and rotated by services/refresh-tokens.ts.

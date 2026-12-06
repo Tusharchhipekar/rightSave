@@ -14,6 +14,8 @@ import { config } from "./config/config";
 import AuthRouter from "./routes/auth.route";
 
 const app = express();
+// Makes req.ip the real client behind the ingress (used in login events/emails).
+app.set("trust proxy", config.TRUST_PROXY);
 app.use(morgan("dev"));
 app.use(express.json());
 app.use(cookieParser());

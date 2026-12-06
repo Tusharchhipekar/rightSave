@@ -41,7 +41,19 @@ if (!process.env.AUTH_BASE_URL) {
   throw new Error("AUTH_BASE_URL is not set");
 }
 
+// Express "trust proxy". Unset/false: trust nobody, req.ip is the socket peer
+// (right for local dev; trusting X-Forwarded-For without a proxy lets clients
+// spoof their IP). A number trusts that many proxy hops, e.g. 1 behind the nginx
+// ingress. Anything else (IPs, CIDRs, "loopback") is passed to Express as-is.
+const parseTrustProxy = (v: string | undefined): boolean | number | string => {
+  if (!v || v === "false") return false;
+  if (v === "true") return true;
+  if (/^\d+$/.test(v)) return Number(v);
+  return v;
+};
+
 export const config = {
+  TRUST_PROXY: parseTrustProxy(process.env.TRUST_PROXY),
   AUTH_SERVICE_PORT: process.env.AUTH_SERVICE_PORT,
   DATABASE_URL: process.env.DATABASE_URL,
   REDIS_URL: process.env.REDIS_URL,

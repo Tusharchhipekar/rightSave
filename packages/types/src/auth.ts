@@ -41,6 +41,8 @@ export const AuthResponseSchema = z.object({
 export const JwtPayloadSchema = z.object({
   sub: id,
   type: z.enum(["access", "refresh"]),
+  // Refresh tokens only: id of the RefreshToken row, used for rotation and revocation.
+  jti: z.string().optional(),
   iat: z.number().int().optional(),
   exp: z.number().int().optional(),
 });

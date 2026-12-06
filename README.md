@@ -263,13 +263,21 @@ sequenceDiagram
     API-->>UI: 401 TOKEN_EXPIRED
     UI->>AUTH: POST /auth/refresh (cookie) — one in-flight promise shared by all 401s
     alt refresh ok
-        AUTH-->>UI: { accessToken }
+        AUTH-->>UI: { accessToken } + rotated refresh cookie
         UI->>UI: Zustand setAccessToken
         UI->>API: retry once with the new token
     else refresh failed
         UI->>UI: store.clear() → AuthGuard redirects to /login
     end
 ```
+
+Refresh tokens are backed by a `RefreshToken` row (`id` = the JWT's `jti`), and `services/refresh-tokens.ts` rotates them:
+
+- **Rotation.** Every `/refresh` revokes the presented token and sets a new cookie in the same family. The new token inherits the family's expiry, so a session still ends 7 days after login, however active it is.
+- **Reuse detection.** If a token that was already rotated is presented again, auth-service assumes it was copied and revokes the whole family, the newest token included, and answers `401`.
+- **Grace window.** The one exception is a reuse within 20 s of rotation while the family is still alive. That's two tabs refreshing with the same cookie at once: the loser gets an access token but no new cookie, because the browser already holds the winner's. A conditional `UPDATE … WHERE revokedAt IS NULL` makes sure only one of two concurrent refreshes rotates.
+- **Revocation.** `/logout` revokes the cookie's family. `/change-password` revokes every session of the user and starts a fresh one for the caller.
+- **Cleanup.** Expired rows are pruned at the user's next login.
 
 Google sign-in (`/auth/google`) links to an existing user only when Google reports the email as verified. The callback sets the refresh cookie and redirects to `/library` without an access token; the frontend gets one by calling `/auth/refresh` when the session loads.
 
@@ -374,10 +382,10 @@ cd apps/ml-worker/src && python test/agent_smoke.py   # also db_smoke.py, memory
 | ------ | ------------------ | --------------------------------------------------------------------- |
 | POST   | `/signup`          | `username`, `email`, `password` (8–128), `fullName?` · `{ accessToken, user }` + cookie |
 | POST   | `/signin`          | `identifier` (email or username), `password` · publishes `login`      |
-| POST   | `/refresh`         | Refresh cookie → `{ accessToken }`                                    |
-| POST   | `/logout`          | Clears the cookie                                                     |
+| POST   | `/refresh`         | Refresh cookie → `{ accessToken }` + rotated cookie; reuse revokes the session |
+| POST   | `/logout`          | Revokes the session and clears the cookie                             |
 | GET    | `/me`              | Authenticated                                                         |
-| POST   | `/change-password` | `currentPassword`, `newPassword` · publishes `password_changed`       |
+| POST   | `/change-password` | `currentPassword`, `newPassword` · signs out other sessions · publishes `password_changed` |
 | GET    | `/google`          | Starts OAuth; callback redirects to `FRONTEND_URL/library`            |
 
 **api-backend**: prefix `/api/v1`, all routes need a Bearer access token
@@ -436,8 +444,8 @@ Each TS service loads its own `.env` in `config/config.ts` and throws at startup
 | File                             | Variables                                                                                     |
 | -------------------------------- | --------------------------------------------------------------------------------------------- |
 | `docker/.env`                    | `POSTGRES_*`, `KAFKA_PORT`, `REDPANDA_CONSOLE_PORT`, `REDIS_PORT`, `NEXT_PUBLIC_DEMO_*`        |
-| `apps/auth-service/.env`         | `DATABASE_URL`, `AUTH_SERVICE_PORT`, `REDIS_URL`, `NODE_ENV`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `FRONTEND_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `AUTH_BASE_URL`, `KAFKA_*` (no `.env.example` exists yet) |
-| `apps/api-backend/.env`          | `DATABASE_URL`, `API_BACKEND_PORT`, `REDIS_URL`, `NODE_ENV`, `JWT_ACCESS_SECRET`, `FRONTEND_URL`, `KAFKA_*`, `IG_VERIFY_TOKEN`, `IG_APP_SECRET`, `IG_ACCESS_TOKEN`, `MISTRAL_API_KEY`, `ML_WORKER_URL`, `INTERNAL_SECRET` · optional `SEARCH_MIN_SCORE`, `IG_GRAPH_BASE` |
+| `apps/auth-service/.env`         | `DATABASE_URL`, `AUTH_SERVICE_PORT`, `REDIS_URL`, `NODE_ENV`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `FRONTEND_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `AUTH_BASE_URL`, `KAFKA_*` · optional `TRUST_PROXY` |
+| `apps/api-backend/.env`          | `DATABASE_URL`, `API_BACKEND_PORT`, `REDIS_URL`, `NODE_ENV`, `JWT_ACCESS_SECRET`, `FRONTEND_URL`, `KAFKA_*`, `IG_VERIFY_TOKEN`, `IG_APP_SECRET`, `IG_ACCESS_TOKEN`, `MISTRAL_API_KEY`, `ML_WORKER_URL`, `INTERNAL_SECRET` · optional `SEARCH_MIN_SCORE`, `IG_GRAPH_BASE`, `TRUST_PROXY` |
 | `apps/notification-service/.env` | `NOTIFICATION_PORT`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`, `APP_NAME` |
 | `apps/ml-worker/.env`            | Required: `MISTRAL_API_KEY`, `DATABASE_URL_READONLY`, `INTERNAL_SECRET`. Optional: `SARVAM_API_KEY`, `TAVILY_API_KEY`, `MEM0_API_KEY`, `IMAGEKIT_*`, `META_OEMBED_TOKEN`, `LLM_PROVIDER` / `CHAT_MODEL` / `SUMMARY_MODEL` / `OPENAI_API_KEY`, job limits |
 | `apps/frontend/.env`             | `NEXT_PUBLIC_AUTH_API_URL`, `NEXT_PUBLIC_API_URL` (default to localhost), `NEXT_PUBLIC_DEMO_EMAIL` / `_PASSWORD` |
@@ -518,7 +526,8 @@ Migrations run as a `db-migrate` init container on the api-backend deployment, r
 - **`limitHit` is dropped.** The worker returns it, but `mlChatResponseSchema` doesn't declare it, so zod strips it before it reaches the frontend.
 - **"Forget me" fails when mem0 isn't configured.** With no `MEM0_API_KEY`, `delete_all()` returns `False` and `DELETE /chat/memories` returns `502`.
 - **No vector index.** Migrations create the `vector` extension and column but no HNSW or IVFFlat index, so semantic search scans every `ready` row the user has.
-- **Refresh tokens are stateless.** `/refresh` doesn't rotate them and `/logout` only clears the cookie, so a copied refresh token stays valid for its full 7 days.
-- **`trust proxy` is not set.** The `ip` in `login` events (and in the email) will be the ingress or proxy address once api-backend and auth-service run behind one.
+- **The refresh grace window is a small hole.** Someone who replays a stolen refresh token within 20 s of its rotation gets one 10-minute access token, and the theft isn't detected. Outside that window, a replay revokes the session.
+- **Refresh tokens issued before rotation no longer work.** They have no `jti`, so users signed in before this change get `401` on their next refresh and have to sign in again, once.
+- **`TRUST_PROXY` must match the deployment.** Leave it empty when nothing sits in front of the service, because trusting `X-Forwarded-For` without a proxy lets clients spoof `req.ip`. Use `1` behind the nginx ingress. Add one more hop for every additional proxy that appends to `X-Forwarded-For`, such as a cloud load balancer.
 - **The download is never stored, but the audio step uses temp files.** `ffmpeg` gets the MP4 through a `TemporaryDirectory` that is deleted as soon as the WAV is read.
 - **Dev secrets are committed.** This includes placeholder values in the `.env.example` files and `k8s/secret-example.yml`, and a `docker/cookies.txt` holding a refresh token for a local user, signed with a dev secret. None of them are production credentials; rotate the secrets anyway before deploying anywhere real.
