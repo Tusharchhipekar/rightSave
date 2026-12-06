@@ -5,6 +5,7 @@ import {
   ContentProcessedSchema,
   type ContentProcessedPayload,
 } from "@repo/kafka";
+import { MAX_INGEST_ATTEMPTS } from "./content-ingest";
 
 async function handle(p: ContentProcessedPayload) {
   const base = { id: p.contentId, userId: p.userId, deletedAt: null };
@@ -18,14 +19,29 @@ async function handle(p: ContentProcessedPayload) {
   }
 
   if (p.status === "failed") {
+    const inFlight = { ...base, status: { in: ["pending", "processing"] } } as const;
+
+    if (p.retryable) {
+      // Back to pending: the sweeper republishes it once it has been idle
+      // for its backoff window, until MAX_INGEST_ATTEMPTS is used up.
+      const requeued = await prisma.content.updateMany({
+        where: { ...inFlight, ingestAttempts: { lt: MAX_INGEST_ATTEMPTS } },
+        data: { status: "pending" },
+      });
+      if (requeued.count > 0) {
+        console.warn("[content-processed] retryable failure, requeued", p.contentId, p.error);
+        return;
+      }
+    }
+
     console.error(
       "[content-processed] failed",
       p.contentId,
-      p.retryable ? "(retryable)" : "",
+      p.retryable ? "(retryable, attempts exhausted)" : "",
       p.error,
     );
     await prisma.content.updateMany({
-      where: { ...base, status: { in: ["pending", "processing"] } },
+      where: inFlight,
       data: { status: "failed" },
     });
     return;

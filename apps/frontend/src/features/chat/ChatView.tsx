@@ -74,6 +74,15 @@ function SourceChips({ raw }: { raw: unknown }) {
   );
 }
 
+export function LimitHitNote() {
+  return (
+    <p className="flex items-center gap-1 mt-2 text-label-code-sm text-on-surface-variant">
+      <Icon name="info" className="text-[14px]" />
+      Stopped early, so this answer may be incomplete. Try a narrower question.
+    </p>
+  );
+}
+
 function Bubble({ m }: { m: ChatMessage }) {
   if (m.role === "user") {
     return (
@@ -90,6 +99,7 @@ function Bubble({ m }: { m: ChatMessage }) {
         <div className="[&_p]:mb-2 [&_p:last-child]:mb-0 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_li]:my-1 [&_strong]:font-semibold [&_a]:text-primary [&_a]:underline">
           <ReactMarkdown>{m.content}</ReactMarkdown>
         </div>
+        {m.limitHit && <LimitHitNote />}
         <SourceChips raw={m.sources} />
       </div>
     </div>
@@ -144,6 +154,7 @@ export default function ChatView({
         content: res.answer,
         sources: res.sources ?? null,
         toolsUsed: res.toolsUsed ?? null,
+        limitHit: res.limitHit ?? false,
         createdAt: now,
       };
       queryClient.setQueryData<ConversationDetail>(

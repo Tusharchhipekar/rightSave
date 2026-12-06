@@ -84,6 +84,7 @@ export async function chat(req: Request, res: Response) {
           content: ml.answer,
           sources: ml.sources,
           toolsUsed: ml.toolsUsed,
+          limitHit: ml.limitHit,
           createdAt: new Date(now + 1),
         },
       }),
@@ -101,6 +102,7 @@ export async function chat(req: Request, res: Response) {
       answer: ml.answer,
       sources: ml.sources,
       toolsUsed: ml.toolsUsed,
+      limitHit: ml.limitHit,
     };
     return res.status(200).json(body);
   } catch (err) {
@@ -172,6 +174,7 @@ export async function listConversationMessages(req: Request, res: Response) {
         content: true,
         sources: true,
         toolsUsed: true,
+        limitHit: true,
         createdAt: true,
       },
       orderBy: { createdAt: "desc" },

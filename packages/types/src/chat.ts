@@ -35,6 +35,9 @@ export const mlChatResponseSchema = z.object({
   answer: z.string(),
   sources: z.array(chatSourceSchema),
   toolsUsed: z.array(z.string()),
+  // True when the agent stopped early (step limit or time budget), so the
+  // answer may be partial. Defaulted so an older worker without it still parses.
+  limitHit: z.boolean().default(false),
 });
 export type MlChatResponse = z.infer<typeof mlChatResponseSchema>;
 

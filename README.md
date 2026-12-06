@@ -465,7 +465,7 @@ bunx --bun prisma generate --config prisma7.config.ts   # required before any TS
 bunx --bun prisma migrate dev --config prisma7.config.ts
 cd ../..
 
-bash docker/create-readonly-user.sh                     # once: the ml_readonly role (see Notes and limits)
+bash docker/create-readonly-user.sh                     # once, after migrations: the ml_readonly role
 ```
 
 **3. Run**
@@ -515,8 +515,7 @@ Migrations run as a `db-migrate` init container on the api-backend deployment, r
 
 ## Notes and limits
 
-- **`create-readonly-user.sh` grants nothing on a fresh database.** It runs `GRANT SELECT ON "Content", "UserMemory", "Collection", "ContentCollection"`, but migration `20261015211335` dropped `UserMemory`. A multi-table `GRANT` is all-or-nothing, so the statement fails and `ml_readonly` can't read any table. psql runs without `ON_ERROR_STOP`, so the script still prints `ml_readonly ready`. The agent's library tools then fail with permission errors and chat answers without the library. Ingest is unaffected.
-- **The k8s read-only role can read everything.** `k8s/postgres-deployment.yml` grants `SELECT ON ALL TABLES` plus default privileges, which includes `User` and `Account` (password hashes, OAuth tokens). The Compose setup deliberately limits the role to the four library tables.
+- **The k8s read-only role can read everything.** `k8s/postgres-deployment.yml` grants `SELECT ON ALL TABLES` plus default privileges, which includes `User`, `Account` (password hashes, OAuth tokens) and `RefreshToken`. The Compose script limits the role to the three library tables: `Content`, `Collection` and `ContentCollection`.
 - **Only reels are processed.** A shared post (`ig_post`, or a `share` URL without `/reel/`) becomes a `Content` row with `type: post`. The worker rejects it as unsupported, dead-letters it, and the row ends up `failed`.
 - **"Retryable" failures are never retried.** A job older than `MAX_JOB_AGE_SECONDS` is published as `failed, retryable: true`, and a dead-lettered transient error is too. api-backend marks the row `failed` either way. The sweeper only looks at `pending` rows, and there's no retry endpoint.
 - **There's no HTTP endpoint for saving.** The Instagram DM is the only ingest path. The `share_target`, `manual_upload`, `notion` and `extension` values of `IngestSource` aren't used yet, and the e2e test publishes to Kafka directly.

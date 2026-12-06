@@ -21,12 +21,13 @@ model User {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  accounts          Account[]
-  refreshTokens     RefreshToken[]
-  instagramAccounts InstagramAccount[]
-  contents          Content[]
-  collections       Collection[]
-  conversations     Conversation[]
+  accounts           Account[]
+  refreshTokens      RefreshToken[]
+  instagramAccounts  InstagramAccount[]
+  instagramLinkCodes InstagramLinkCode[]
+  contents           Content[]
+  collections        Collection[]
+  conversations      Conversation[]
 }
 
 model Account {
@@ -76,8 +77,22 @@ model InstagramAccount {
   @@index([userId])
 }
 
+// Short-lived code a user DMs to the app's IG account to link it. Lives in
+// Postgres (not Redis) so linking keeps working when Redis is down; redeeming
+// deletes the row, so a code works once.
+model InstagramLinkCode {
+  code      String   @id
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
 model Content {
-  id              String        @id @default(uuid())
+  id              String                       @id @default(uuid())
   userId          String
   type            ContentType
   mediaType       MediaType?
@@ -95,9 +110,12 @@ model Content {
   embedding       Unsupported("vector(1024)")?
   duplicateOfId   String?
   deletedAt       DateTime?
-  createdAt       DateTime      @default(now())
-  updatedAt       DateTime      @updatedAt
-  status          ContentStatus @default(pending)
+  createdAt       DateTime                     @default(now())
+  updatedAt       DateTime                     @updatedAt
+  status          ContentStatus                @default(pending)
+  // Ingest publishes since the last user-initiated (re)start; caps automatic
+  // retries of retryable failures. updatedAt doubles as the sweeper's clock.
+  ingestAttempts  Int                          @default(0)
 
   user        User                @relation(fields: [userId], references: [id], onDelete: Cascade)
   duplicateOf Content?            @relation("Duplicates", fields: [duplicateOfId], references: [id])
@@ -108,6 +126,7 @@ model Content {
   @@index([userId, createdAt])
   @@index([userId, ingestSource])
   @@index([userId, status])
+  @@index([status, updatedAt])
 }
 
 model Collection {
@@ -155,6 +174,8 @@ model Message {
   content        String
   sources        Json?
   toolsUsed      Json?
+  // Agent stopped early (step limit or time budget); the answer may be partial.
+  limitHit       Boolean     @default(false)
   createdAt      DateTime    @default(now())
 
   conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)

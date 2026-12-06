@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect } from "react";
 import Icon from "@/features/landing/Icon";
 import { libraryApi, type ChatResponse } from "./api";
+import { LimitHitNote } from "@/features/chat/ChatView";
 
 type ReelAskBarProps = {
   contentId?: string;
@@ -13,6 +14,7 @@ type Message = {
   text: string;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   sources?: any;
+  limitHit?: boolean;
 };
 
 const SUGGESTIONS = [
@@ -59,6 +61,7 @@ export default function ReelAskBar({ contentId }: ReelAskBarProps) {
           role: "assistant",
           text: res.answer,
           sources: res.sources,
+          limitHit: res.limitHit ?? false,
         },
       ]);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -116,6 +119,7 @@ export default function ReelAskBar({ contentId }: ReelAskBarProps) {
                   </div>
                 )}
                 <p className="whitespace-pre-wrap">{m.text}</p>
+                {m.limitHit && <LimitHitNote />}
               </div>
             </div>
           ))}

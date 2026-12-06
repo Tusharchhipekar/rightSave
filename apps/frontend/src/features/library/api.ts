@@ -54,6 +54,7 @@ export type ChatResponse = {
   sources?: any;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   toolsUsed?: any;
+  limitHit?: boolean;
 };
 
 export type ConversationItem = {
@@ -70,6 +71,7 @@ export type ChatMessage = {
   content: string;
   sources: unknown;
   toolsUsed: unknown;
+  limitHit?: boolean;
   createdAt: string;
 };
 
